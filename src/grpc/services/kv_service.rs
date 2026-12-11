@@ -130,11 +130,31 @@ impl KvService for KvServiceImpl {
 
     async fn list_keys(
         &self,
-        _request: Request<ListKeysRequest>,
+        request: Request<ListKeysRequest>,
     ) -> Result<Response<ListKeysResponse>, Status> {
-        // This would require additional state machine support
-        // For now, return not implemented
-        Err(Status::unimplemented("ListKeys not yet implemented"))
+        let req = request.into_inner();
+        let prefix = if req.prefix.is_empty() {
+            None
+        } else {
+            Some(req.prefix)
+        };
+        let limit = if req.limit == 0 {
+            None
+        } else {
+            Some(req.limit as usize)
+        };
+        match self.management.scan(prefix, limit).await {
+            Ok((entries, has_more)) => Ok(Response::new(ListKeysResponse {
+                keys: entries.into_keys().collect(),
+                has_more,
+                error: String::new(),
+            })),
+            Err(e) => Ok(Response::new(ListKeysResponse {
+                keys: Vec::new(),
+                has_more: false,
+                error: e.to_string(),
+            })),
+        }
     }
 
     async fn exists(

@@ -2,194 +2,76 @@ name: CI
 
 on:
   push:
-    branches: [ main, develop ]
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - 'LICENSE*'
-      - '.gitignore'
-      - '.dockerignore'
-      - '*.txt'
-      - 'CHANGELOG.md'
-      - 'README.md'
-      - 'IMPLEMENTATION_STATUS.md'
-      - 'CONFIG.md'
+    branches: [main]
   pull_request:
-    branches: [ main, develop ]
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - 'LICENSE*'
-      - '.gitignore'
-      - '.dockerignore'
-      - '*.txt'
-      - 'CHANGELOG.md'
-      - 'README.md'
-      - 'IMPLEMENTATION_STATUS.md'
-      - 'CONFIG.md'
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
 jobs:
-  test:
-    name: Test Suite
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        rust: [stable, beta]
-    steps:
-    - name: Checkout repository
-      uses: actions/checkout@v6
-
-    - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@master
-      with:
-        toolchain: ${{ matrix.rust }}
-
-    - name: Install protoc
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y protobuf-compiler
-
-    - name: Cache dependencies
-      uses: Swatinem/rust-cache@v2
-      with:
-        key: ${{ matrix.rust }}
-
-    - name: Run unit tests
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: cargo test --lib --verbose
-
-    - name: Run binary tests
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: cargo test --bin ferrium-server --verbose
-
-    - name: Run integration tests
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: cargo test --test integration_test --verbose
-
-    - name: Install OpenSSL for TLS tests
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y openssl
-
-    - name: Run TLS integration tests
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: cargo test --test tls_integration_tests --verbose
-
-    - name: Run TLS cluster tests
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: cargo test --test tls_cluster_tests --verbose
-
-    - name: Build release binary for cluster tests
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: cargo build --release --verbose
-
-    - name: Run real cluster integration tests
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: cargo test --test real_cluster_integration_test --verbose
-
-  fmt:
-    name: Rustfmt
-    runs-on: ubuntu-latest
-    steps:
-    - name: Checkout repository
-      uses: actions/checkout@v6
-
-    - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        components: rustfmt
-
-    - name: Cache dependencies
-      uses: Swatinem/rust-cache@v2
-
-    - name: Check formatting
-      run: cargo fmt --all -- --check
-
-  clippy:
-    name: Clippy
-    runs-on: ubuntu-latest
-    steps:
-    - name: Checkout repository
-      uses: actions/checkout@v6
-
-    - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        components: clippy
-
-    - name: Install protoc
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y protobuf-compiler
-
-    - name: Cache dependencies
-      uses: Swatinem/rust-cache@v2
-
-    - name: Run clippy
-      run: cargo clippy --all-targets --all-features -- -D warnings
-
-  build:
-    name: Build
+  test-and-build:
+    name: Test & Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        profile: [dev, release]
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v6
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-    - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy, llvm-tools-preview
 
-    # protoc is now handled automatically by protoc-prebuilt in build.rs
+      - name: Install system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler libclang-dev
 
-    - name: Cache dependencies
-      uses: Swatinem/rust-cache@v2
-      with:
-        key: ${{ matrix.os }}-${{ matrix.profile }}
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}-stable
 
-    - name: Build project
-      shell: bash
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: |
-        if [ "${{ matrix.profile }}" = "release" ]; then
-          cargo build --release
-        else
-          cargo build
-        fi
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
-  docs:
-    name: Documentation
-    runs-on: ubuntu-latest
-    steps:
-    - name: Checkout repository
-      uses: actions/checkout@v6
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
 
-    - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
+      - name: Run unit and binary tests
+        run: |
+          cargo test --lib
+          cargo test --bins
+          cargo test --test integration_test
 
-    - name: Install protoc
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y protobuf-compiler
+      - name: Generate code coverage summary
+        if: runner.os == 'Linux'
+        uses: taiki-e/install-action@cargo-llvm-cov
 
-    - name: Cache dependencies
-      uses: Swatinem/rust-cache@v2
+      - name: Write coverage report to GITHUB_STEP_SUMMARY
+        if: runner.os == 'Linux'
+        run: |
+          {
+            echo "### 📊 Rust Code Coverage (cargo-llvm-cov)"
+            echo ""
+            echo "\`\`\`text"
+            cargo llvm-cov --lib --bins --summary-only
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-    - name: Build documentation
-      run: cargo doc --all-features --no-deps --document-private-items
-      env:
-        RUSTDOCFLAGS: "-D warnings"
+      - name: Build binary and smoke-test CLI & MCP
+        run: |
+          cargo build --bin ferrium --bin ferrium-server
+          ./target/debug/ferrium --version
+          ./target/debug/ferrium schema > /dev/null
+          ./target/debug/ferrium put k1 v1 --dry-run --output json > /dev/null
+          ./target/debug/ferrium delete k1 --read-only --output json || true

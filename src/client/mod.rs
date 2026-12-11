@@ -343,6 +343,72 @@ impl FerriumClient {
         Ok(())
     }
 
+    /// Scan keys with an optional prefix and limit
+    pub async fn scan(
+        &mut self,
+        prefix: Option<String>,
+        limit: Option<usize>,
+    ) -> Result<(std::collections::BTreeMap<String, String>, bool), FerriumError> {
+        let leader = self.get_leader().await?;
+        let request_payload = json!({
+            "prefix": prefix,
+            "limit": limit,
+        });
+
+        let result = self.send_request(&leader, "scan", request_payload).await?;
+
+        if let Some(error) = result.get("error") {
+            return Err(FerriumError::Raft(format!("Scan failed: {error}")));
+        }
+
+        let entries: std::collections::BTreeMap<String, String> = result
+            .get("entries")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let has_more = result
+            .get("has_more")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        Ok((entries, has_more))
+    }
+
+    /// Check health of a specific node address
+    pub async fn node_health(&self, addr: &str) -> Result<serde_json::Value, FerriumError> {
+        let host_port = addr
+            .strip_prefix("http://")
+            .or_else(|| addr.strip_prefix("https://"))
+            .unwrap_or(addr);
+        let url = self.make_url(host_port, "health");
+        let response = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| FerriumError::Network(format!("Failed to connect to {addr}: {e}")))?;
+
+        if !response.status().is_success() {
+            return Err(FerriumError::Network(format!(
+                "Health check on {} failed with status: {}",
+                addr,
+                response.status()
+            )));
+        }
+
+        response.json().await.map_err(|e| {
+            FerriumError::Network(format!("Failed to parse health response from {addr}: {e}"))
+        })
+    }
+
+    /// Fetch metrics from a specific node address
+    pub async fn node_metrics(&self, addr: &str) -> Result<serde_json::Value, FerriumError> {
+        let host_port = addr
+            .strip_prefix("http://")
+            .or_else(|| addr.strip_prefix("https://"))
+            .unwrap_or(addr);
+        self.get_metrics(host_port).await
+    }
+
     /// Initialize a single-node cluster
     pub async fn init(&mut self) -> Result<(), FerriumError> {
         // Try to initialize on any node

@@ -124,6 +124,7 @@ impl Clone for FerriiteStorage {
 }
 
 impl RaftLogReader<TypeConfig> for FerriiteStorage {
+    #[allow(clippy::result_large_err)]
     async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug + OptionalSend>(
         &mut self,
         range: RB,
@@ -330,6 +331,22 @@ impl RaftStorage<TypeConfig> for FerriiteStorage {
                     KvRequest::Delete { key } => {
                         self.state_machine.data.remove(key);
                         responses.push(KvResponse::Delete);
+                    }
+                    KvRequest::Scan { prefix, limit } => {
+                        let prefix_str = prefix.as_deref().unwrap_or("");
+                        let max_items = limit.unwrap_or(usize::MAX);
+                        let mut entries = BTreeMap::new();
+                        let mut has_more = false;
+                        for (k, v) in &self.state_machine.data {
+                            if k.starts_with(prefix_str) {
+                                if entries.len() >= max_items {
+                                    has_more = true;
+                                    break;
+                                }
+                                entries.insert(k.clone(), v.clone());
+                            }
+                        }
+                        responses.push(KvResponse::Scan { entries, has_more });
                     }
                 },
                 EntryPayload::Membership(mem) => {

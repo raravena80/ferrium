@@ -7,612 +7,207 @@
 
 <br/>
 
-<strong>Enterprise Distributed KV Storage with Raft Consensus</strong>
+<strong>Agent-Native Distributed KV Storage with Raft Consensus &amp; MCP Server</strong>
 
 <br/><br/>
 
-<p>
-<a href="#-features">Features</a> •
-<a href="#-quick-start">Quick Start</a> •
-<a href="#-configuration-system">Configuration</a> •
-<a href="#-api-reference">API</a> •
-<a href="#-deployment-examples">Deploy</a> •
-<a href="#-architecture">Architecture</a>
-</p>
+[![CI](https://github.com/raravena80/ferrium/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/raravena80/ferrium/actions/workflows/ci.yml) [![Crates.io](https://img.shields.io/crates/v/ferrium.svg)](https://crates.io/crates/ferrium) [![Rust](https://img.shields.io/badge/rust-2021-orange.svg?logo=rust)](https://github.com/raravena80/ferrium/blob/main/Cargo.toml) [![Release](https://img.shields.io/github/v/tag/raravena80/ferrium?label=release)](https://github.com/raravena80/ferrium/tags) [![Clippy](https://img.shields.io/badge/clippy-passing-brightgreen)](https://github.com/raravena80/ferrium/actions/workflows/ci.yml) [![MCP](https://img.shields.io/badge/MCP-stdio-blueviolet)](https://modelcontextprotocol.io) [![Apache Licensed](https://img.shields.io/badge/license-Apache2.0-blue.svg)](https://raw.githubusercontent.com/raravena80/ferrium/main/LICENSE)
 
-<p>
-<img src="https://img.shields.io/badge/language-Rust-orange?style=flat-square&logo=rust" alt="Rust"/>
-<img src="https://img.shields.io/badge/consensus-Raft-blue?style=flat-square" alt="Raft"/>
-<img src="https://img.shields.io/badge/license-MIT%2FApache--2.0-green?style=flat-square" alt="License"/>
-<img src="https://img.shields.io/badge/status-Production%20Ready-success?style=flat-square" alt="Status"/>
-</p>
 </div>
 
----
+`ferrium` is an **agent-native distributed key-value storage system** built in Rust using the [openraft](https://github.com/databendlabs/openraft) consensus library and **RocksDB**. It provides strong linearizable consistency similar to `etcd` or `Consul`, dual-protocol APIs (HTTP REST + gRPC), deterministic JSON/JSONL CLI output, safety guardrails (`--read-only`, `--dry-run`), and a built-in **Model Context Protocol (MCP)** server over `stdio`.
 
-Ferrium is a production-ready distributed key-value storage system built in Rust using the [openraft](https://github.com/databendlabs/openraft) consensus library. It provides strong consistency guarantees similar to etcd or Consul, with comprehensive configuration management and dual-protocol support (HTTP + gRPC).
+<p align="center">
+  <img src="assets/demo.svg" alt="ferrium animated terminal demo" width="860">
+</p>
 
 ## Features
 
+### Agent-First CLI &amp; Safety Guardrails
+- **Structured Agent Output (`--output json | jsonl` / `-o json`)**: Returns a deterministic `RunReport` JSON envelope (`ok`, `operation`, `summary`, `results`) with actionable `error_category` enums (`validation_error`, `policy_blocked`, `not_leader`, `timeout`, `connection_refused`, `raft_error`).
+- **Safety Guardrails (`--read-only`, `--dry-run`)**:
+  - `--read-only`: Blocks mutating KV and Raft cluster operations (`put`, `delete`, `init`, `add-learner`, `change-membership`) with `error_category: "policy_blocked"`.
+  - `--dry-run` (`-n`): Validates arguments, safety policy, and cluster endpoints without opening network connections or mutating state.
+- **Self-Discovery Subcommands**:
+  - `ferrium schema`: Outputs machine-readable JSON Schema of CLI flags, `--input-json` payload, `RunReport` output envelope, and MCP tools.
+  - `ferrium status` / `ferrium inventory`: Outputs cluster nodes, Raft leader, current term, commit index, and node health as structured JSON.
+- **Built-in MCP Server (`ferrium mcp`)**: Native JSON-RPC 2.0 MCP server over `stdio` exposing `ferrium_get`, `ferrium_put`, `ferrium_delete`, `ferrium_scan`, and `ferrium_cluster_status`, with one-command registration via `ferrium mcp --install`.
+
 ### Core Distributed System
-- **Raft Consensus Protocol**: Built on openraft for strong consistency and fault tolerance
-- **Persistent Storage**: RocksDB-based storage with automatic snapshots and log compaction
-- **Dynamic Membership**: Add/remove nodes without downtime
-- **Leader Election**: Automatic failover with configurable timeouts
-- **Linearizable Reads**: Strong consistency guarantees for all operations
+- **Raft Consensus Protocol**: Built on `openraft` for strong linearizable consistency and fault tolerance.
+- **Persistent Storage**: RocksDB-backed log and state machine storage with automatic snapshots and log compaction.
+- **Dynamic Membership**: Add learner nodes and promote voting members without cluster downtime.
+- **Dual-Protocol APIs**: Human-friendly HTTP REST API (`/read`, `/write`, `/scan`, `/metrics`, `/health`) + high-performance binary gRPC API (`KvService`, `ManagementService`, `RaftService`).
+- **Security**: Full TLS and mutual TLS (`mTLS`) support across HTTP, gRPC, and Raft peer-to-peer replication.
 
-### Dual-Protocol APIs
-- **HTTP REST API**: Human-friendly RESTful interface for web integration
-- **gRPC API**: High-performance binary protocol for service-to-service communication
-- **Automatic Protocol Detection**: Choose the best protocol for your use case
+## Architecture
 
-### Enterprise Configuration System
-- **TOML Configuration Files**: Comprehensive settings management
-- **CLI Override Support**: Environment-specific parameter overrides
-- **Multiple Config Locations**: Automatic discovery from standard paths
-- **Configuration Validation**: Extensive validation with helpful error messages
-- **Hot Configuration**: Runtime configuration updates (where applicable)
+```mermaid
+flowchart LR
+    Actor["Human SRE / AI Agent"] --> CLI["ferrium CLI or MCP Server (stdio)"]
+    CLI --> Guard["Safety Guardrails (--read-only / --dry-run)"]
+    Guard --> API["Dual API Layer (HTTP REST :8001 / gRPC :9001)"]
+    API --> Mgmt["Management & Linearizable Read Layer"]
+    Mgmt --> Raft["OpenRaft Consensus Engine (Leader Election & Log Replication)"]
+    Raft --> Storage["RocksDB Persistent Storage (CF_LOG + CF_STATE + Snapshots)"]
+```
 
-### Production-Ready Operations
-- **Performance Tuning**: Optimized configurations for different workload patterns
-- **Security**: TLS/mTLS support with multiple authentication methods
-- **Monitoring**: Rich metrics and structured logging
-- **Health Checks**: Comprehensive health and readiness endpoints
-- **Deployment Ready**: Docker, Kubernetes, and systemd integration examples
-
-## Quick Start
-
-### 1. Build Ferrium
+## Installation
 
 ```bash
-git clone https://github.com/your-org/ferrium
+# Homebrew (macOS & Linux)
+brew install raravena80/tap/ferrium
+
+# Cargo (Crates.io)
+cargo install ferrium
+
+# Build from Source
+git clone https://github.com/raravena80/ferrium.git
 cd ferrium
 cargo build --release
 ```
 
-### 2. Generate Configuration
+## Usage
+
+```text
+Agent-native distributed KV storage system built with Raft consensus (openraft) and MCP server
+
+Usage: ferrium [OPTIONS] [COMMAND]
+
+Commands:
+  serve    Start a Ferrium Raft consensus + KV storage node (HTTP + gRPC) [aliases: server]
+  get      Read a linearizable value by key from the Ferrium cluster
+  put      Write a key-value pair through Raft consensus [aliases: set]
+  delete   Delete a key through Raft consensus [aliases: del]
+  scan     Scan/list keys and values with optional prefix and limit [aliases: list]
+  status   Output cluster nodes, Raft leader/term/commit index, and health [aliases: inventory]
+  cluster  Manage Raft cluster membership and initialization
+  mcp      Start the built-in Model Context Protocol (MCP) server over stdio (or register via --install)
+  schema   Print machine-readable JSON schema of CLI flags, input/output contracts, and MCP tools
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -c, --config <FILE>            Path to configuration file (ferrium.toml)
+  -e, --endpoints <ENDPOINTS>    Comma-separated Ferrium HTTP endpoints (e.g. 127.0.0.1:8001,127.0.0.1:8002)
+  -o, --output <OUTPUT>          Output format: text, json, or jsonl [default: text]
+      --input-json <INPUT_JSON>  Structured JSON payload overriding operation parameters
+      --read-only                Enforce read-only safety policy (blocks mutating KV and cluster operations)
+  -n, --dry-run                  Validate requests, safety policy, and endpoints without mutating state
+  -h, --help                     Print help
+  -V, --version                  Print version
+```
+
+## Quick Start
+
+### 1. Start a Single-Node Cluster
 
 ```bash
 # Generate a default configuration file
-./target/release/ferrium-server --generate-config ferrium.toml
+ferrium serve --generate-config ferrium.toml
 
-# Validate your configuration
-./target/release/ferrium-server --config ferrium.toml --validate-config
+# Start the Ferrium node (or use `ferrium-server --config examples/configs/single-node.toml`)
+ferrium serve --config examples/configs/single-node.toml
+
+# Initialize single-node Raft consensus
+ferrium cluster init --endpoints 127.0.0.1:8001 --output json
 ```
 
-### 3. Single Node Development
+### 2. Perform Key-Value &amp; Cluster Operations
 
 ```bash
-# Use the single-node example configuration
-./target/release/ferrium-server --config examples/configs/single-node.toml
+# Write a key-value pair with structured JSON output
+ferrium put service/web/version "1.26.2" --endpoints 127.0.0.1:8001 -o json
+
+# Read a key with linearizable consistency
+ferrium get service/web/version --endpoints 127.0.0.1:8001 -o json
+
+# Scan keys by prefix
+ferrium scan --prefix service/ --limit 20 --endpoints 127.0.0.1:8001 -o json
+
+# Inspect Raft cluster status & metrics
+ferrium status --endpoints 127.0.0.1:8001 -o json
+
+# Validate read-only guardrail (returns error_category: "policy_blocked")
+ferrium delete service/web/version --read-only -o json
 ```
 
-### 4. Production Cluster
+### 3. Pass Structured JSON Input (`--input-json`)
 
 ```bash
-# Node 1 (Primary)
-./target/release/ferrium-server --config examples/configs/cluster-node1.toml
-
-# Node 2 & 3 (update configs with appropriate IDs and addresses)
-./target/release/ferrium-server --config node2.toml --id 2 --http-addr 10.0.1.11:8001
+ferrium --output json --input-json '{
+  "operation": "put",
+  "endpoints": ["127.0.0.1:8001"],
+  "key": "config/prod/database",
+  "value": "{\"host\":\"db-01.internal\",\"port\":5432}",
+  "read_only": false,
+  "dry_run": true
+}'
 ```
 
-## Configuration System
+## AI Agent Integration (MCP)
 
-Ferrium features a comprehensive configuration system supporting every aspect of the distributed system.
-
-### Quick Configuration Setup
+Auto-register `ferrium` in Claude Code (`~/.claude.json`), Cursor (`~/.cursor/mcp.json`), and Antigravity (`~/.gemini/antigravity/mcp_config.json`) with a single command:
 
 ```bash
-# List available configuration locations
-./target/release/ferrium-server --list-config-paths
-
-# Generate default configuration
-./target/release/ferrium-server --generate-config my-config.toml
-
-# Validate configuration before deployment
-./target/release/ferrium-server --config my-config.toml --validate-config
-
-# Run with configuration and CLI overrides
-./target/release/ferrium-server --config my-config.toml --log-level debug --id 42
+$ ferrium mcp --install --read-only
 ```
 
-### Configuration Sections
-
-The configuration covers all operational aspects:
-
-- **️ Node**: ID, addresses, data directory, metadata
-- **Network**: Timeouts, retries, compression, message limits
-- **Storage**: Compression, compaction, caching, durability settings
-- **️ Raft**: Consensus parameters, election timeouts, batch sizes
-- **Logging**: Levels, formats, rotation, structured logging
-- **Cluster**: Peer discovery, membership, priorities
-- **Security**: TLS/mTLS, authentication, certificates
-
-### Example Configurations
-
-- **`examples/configs/single-node.toml`**- Development & testing
-- **`examples/configs/cluster-node1.toml`**- Production cluster setup
-- **`examples/configs/high-performance.toml`**- Optimized for throughput
-
-**See [CONFIG.md](CONFIG.md) for comprehensive configuration documentation**
-
-## API Reference
-
-Ferrium provides both HTTP and gRPC APIs for maximum flexibility.
-
-### HTTP REST API
-
-#### Key-Value Operations
+Start the MCP server directly over `stdio`:
 
 ```bash
-# Write a key-value pair
+$ ferrium mcp --read-only
+```
+
+Exposed MCP tools:
+- `ferrium_get`: Read a linearizable value by key from the Ferrium Raft cluster.
+- `ferrium_put`: Write a key-value pair via Raft consensus (blocked when `--read-only` is active).
+- `ferrium_delete`: Delete a key via Raft consensus (blocked when `--read-only` is active).
+- `ferrium_scan`: Scan/list keys and values with optional `prefix` and `limit`.
+- `ferrium_cluster_status`: Inspect Raft cluster nodes, leader, term, commit index, and node health.
+
+See [SKILL.md](SKILL.md) for complete agent usage guidelines and [CONFIG.md](CONFIG.md) for full TOML configuration documentation.
+
+## HTTP REST &amp; gRPC API Reference
+
+### HTTP REST Endpoints
+
+```bash
+# Write (Set or Delete)
 curl -X POST -H "Content-Type: application/json" \
--d '{"Set":{"key":"mykey","value":"myvalue"}}' \
-http://127.0.0.1:8001/write
+  -d '{"Set":{"key":"mykey","value":"myvalue"}}' \
+  http://127.0.0.1:8001/write
 
-# Read a value
+# Linearizable Read
 curl -X POST -H "Content-Type: application/json" \
--d '{"key":"mykey"}' \
-http://127.0.0.1:8001/read
+  -d '{"key":"mykey"}' \
+  http://127.0.0.1:8001/read
 
-# Delete a key
+# Prefix Scan
 curl -X POST -H "Content-Type: application/json" \
--d '{"Delete":{"key":"mykey"}}' \
-http://127.0.0.1:8001/write
-```
+  -d '{"prefix":"my","limit":50}' \
+  http://127.0.0.1:8001/scan
 
-#### Cluster Management
-
-```bash
-# Health check
+# Cluster Health, Metrics & Leader
 curl http://127.0.0.1:8001/health
-
-# Cluster metrics
 curl http://127.0.0.1:8001/metrics
-
-# Initialize cluster
-curl -X POST http://127.0.0.1:8001/init
-
-# Check leader status
-curl http://127.0.0.1:8001/is-leader
 curl http://127.0.0.1:8001/leader
 ```
 
-#### Membership Operations
-
-```bash
-# Add learner node
-curl -X POST -H "Content-Type: application/json" \
--d '{"node_id":2,"rpc_addr":"127.0.0.1:8002","api_addr":"127.0.0.1:8002"}' \
-http://127.0.0.1:8001/add-learner
-
-# Change cluster membership
-curl -X POST -H "Content-Type: application/json" \
--d '[1,2,3]' \
-http://127.0.0.1:8001/change-membership
-```
-
-### gRPC API
-
-The gRPC API provides the same functionality with better performance for service-to-service communication:
-
-```bash
-# Test gRPC API
-./target/release/grpc-client-test
-```
-
-**Services Available:**
-- **KvService**: Key-value operations (Get, Set, Delete)
-- **ManagementService**: Cluster management and health
-- **RaftService**: Internal Raft consensus operations
-
-## Deployment Examples
-
-### Development (Single Node)
-
-```bash
-# Quick start with sensible defaults
-./target/release/ferrium-server --config examples/configs/single-node.toml
-```
-
-### Docker Deployment
-
-```dockerfile
-FROM debian:bullseye-slim
-COPY target/release/ferrium-server /usr/local/bin/
-COPY production.toml /etc/ferrium/config.toml
-EXPOSE 8001 9001
-CMD ["ferrium-server", "--config", "/etc/ferrium/config.toml"]
-```
-
-### Kubernetes Deployment
-
-```yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: ferrium-config
-data:
-  config.toml: |
-    [node]
-    id = 1
-    http_addr = "0.0.0.0:8001"
-    grpc_addr = "0.0.0.0:9001"
-    data_dir = "/data"
-
-    [logging]
-    level = "info"
-    format = "json"
-    structured = true
----
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: ferrium
-spec:
-  serviceName: ferrium
-  replicas: 3
-  selector:
-    matchLabels:
-      app: ferrium
-  template:
-    metadata:
-      labels:
-        app: ferrium
-    spec:
-      containers:
-      - name: ferrium
-        image: ferrium:latest
-        command: ["ferrium-server"]
-        args: ["--config", "/etc/ferrium/config.toml"]
-        ports:
-        - containerPort: 8001
-          name: http
-        - containerPort: 9001
-          name: grpc
-        volumeMounts:
-        - name: config
-          mountPath: /etc/ferrium
-        - name: data
-          mountPath: /data
-      volumes:
-      - name: config
-        configMap:
-          name: ferrium-config
-  volumeClaimTemplates:
-  - metadata:
-      name: data
-    spec:
-      accessModes: ["ReadWriteOnce"]
-      resources:
-        requests:
-          storage: 10Gi
-```
-
-### Systemd Service
-
-```ini
-[Unit]
-Description=Ferrium Distributed KV Store
-After=network.target
-
-[Service]
-Type=simple
-User=ferrium
-Group=ferrium
-ExecStart=/usr/local/bin/ferrium-server --config /etc/ferrium/config.toml
-Restart=always
-RestartSec=10
-KillSignal=SIGTERM
-TimeoutStopSec=30
-
-# Security
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/ferrium /var/log/ferrium
-
-[Install]
-WantedBy=multi-user.target
-```
-
-## Architecture
-
-### Core Components
-
-```
-┌─────────────────┐    ┌─────────────────┐
-│   HTTP REST     │    │      gRPC       │
-│      API        │    │       API       │
-└─────────────────┘    └─────────────────┘
-         │                       │
-         └───────────┬───────────┘
-                     │
-         ┌─────────────────────────────┐
-         │    Management Layer         │
-         │  (Cluster & Operations)     │
-         └─────────────────────────────┘
-                     │
-         ┌─────────────────────────────┐
-         │       Raft Engine           │
-         │    (openraft-based)         │
-         └─────────────────────────────┘
-                     │
-         ┌─────────────────────────────┐
-         │    Storage Engine           │
-         │   (RocksDB-based)           │
-         └─────────────────────────────┘
-```
-
-### Key Design Features
-
-1. **Configuration-Driven**: Every aspect configurable via TOML files
-2. **Protocol Agnostic**: HTTP for humans, gRPC for services
-3. **Performance Optimized**: Configurable caching, batching, compression
-4. **Security First**: Built-in TLS, authentication, and authorization
-5. **Observability**: Rich metrics, structured logging, health checks
-6. **Cloud Native**: Kubernetes-ready with proper resource management
-
-### Solving OpenRaft Complexity
-
-Ferrium addresses common openraft challenges:
-
-- **Sealed Traits**: Comprehensive `TypeConfig` implementation
-- **Complex Generics**: Simplified through well-defined type bounds
-- **Storage Abstraction**: Clean RocksDB integration with proper error handling
-- **Network Layer**: HTTP-based communication with automatic retries
-- **Configuration**: All Raft parameters tunable via config files
-
-## Performance & Tuning
-
-### Performance Profiles
-
-**High Throughput Configuration:**
-```toml
-[storage]
-sync_writes = false
-write_buffer_size = 512
-block_cache_size = 1024
-
-[raft]
-max_append_entries = 1000
-max_inflight_requests = 50
-```
-
-**High Durability Configuration:**
-```toml
-[storage]
-sync_writes = true
-enable_wal = true
-
-[raft]
-snapshot_policy.enable_auto_snapshot = true
-```
-
-**Low Latency Configuration:**
-```toml
-[raft]
-heartbeat_interval = 100
-election_timeout_min = 150
-
-[network]
-request_timeout = 5000
-connect_timeout = 1000
-```
-
-### Monitoring
-
-```bash
-# Get comprehensive metrics
-curl http://127.0.0.1:8001/metrics | jq
-
-# Monitor cluster health
-watch -n 1 'curl -s http://127.0.0.1:8001/health | jq'
-
-# Check leader status across nodes
-for port in 8001 8002 8003; do
-echo "Node $port: $(curl -s http://127.0.0.1:$port/is-leader)"
-done
-```
-
-## Development & Testing
-
-### Running Tests
-
-```bash
-# Unit tests
-cargo test
-
-# Integration tests
-cargo test --test integration
-
-# End-to-end cluster tests
-./scripts/test-cluster.sh
-```
-
-### Local Development Cluster
-
-```bash
-# Start 3-node cluster for testing
-./scripts/dev-cluster.sh start
-
-# Run tests against cluster
-./scripts/dev-cluster.sh test
-
-# Stop cluster
-./scripts/dev-cluster.sh stop
-```
-
-### Code Structure
-
-```
-src/
-├── bin/
-│   ├── main.rs              # Server binary with config system
-│   ├── grpc_test.rs         # gRPC API test client
-│   └── grpc_client_test.rs  # gRPC integration tests
-├── lib.rs                   # Library root
-├── config/                  # Configuration system
-│   └── mod.rs              # TOML config, validation, CLI
-├── storage/                 # Storage layer
-│   └── mod.rs              # RocksDB integration
-├── network/                 # Network & API layer
-│   ├── mod.rs              # HTTP network + management API
-│   └── client.rs           # HTTP client library
-└── grpc/                   # gRPC implementation
-    ├── mod.rs              # Proto definitions
-    └── services/           # gRPC service implementations
-examples/
-├── configs/                 # Example configurations
-│   ├── single-node.toml    # Development setup
-│   ├── cluster-node1.toml  # Production cluster
-│   └── high-performance.toml # Performance-optimized
-proto/                       # Protocol buffer definitions
-├── kv.proto                # KV service definitions
-├── management.proto        # Management service
-└── raft.proto             # Raft internal protocols
-```
-
-## Troubleshooting
-
-### Common Issues
-
-**"No leader found" errors:**
-```bash
-# Check cluster status
-curl http://127.0.0.1:8001/leader
-curl http://127.0.0.1:8001/metrics
-
-# Verify node connectivity
-curl http://127.0.0.1:8002/health
-curl http://127.0.0.1:8003/health
-```
-
-**Configuration errors:**
-```bash
-# Validate your configuration
-ferrium-server --config my-config.toml --validate-config
-
-# Check configuration locations
-ferrium-server --list-config-paths
-```
-
-**Performance issues:**
-```bash
-# Use high-performance configuration
-ferrium-server --config examples/configs/high-performance.toml
-
-# Monitor metrics for bottlenecks
-watch -n 1 'curl -s http://127.0.0.1:8001/metrics | jq .current_leader'
-```
-
-### Debug Logging
-
-```bash
-# Enable comprehensive debugging
-RUST_LOG=ferrium=debug,openraft=debug ferrium-server --config debug.toml
-
-# JSON structured logging for analysis
-ferrium-server --config production.toml --log-level debug --format json
-```
-
-## Roadmap
-
-### Current Status: Production Ready
-
-- [x] Raft consensus implementation
-- [x] Persistent storage with RocksDB
-- [x] HTTP + gRPC dual APIs
-- [x] Comprehensive configuration system
-- [x] Security (TLS/mTLS/Auth)
-- [x] Performance tuning capabilities
-- [x] Production deployment examples
-
-### Future Enhancements
-
-**Advanced Features**
-- [ ] Multi-Raft support for sharding
-- [ ] Read replicas for scaling
-- [ ] Cross-datacenter replication
-- [ ] Built-in backup/restore
-
-**Operations & Monitoring**
-- [ ] Prometheus metrics export
-- [ ] Grafana dashboards
-- [ ] Alert manager integration
-- [ ] Automatic failover scripts
-
-**Developer Experience**
-- [ ] Client SDKs (Python, Go, Java, JavaScript)
-- [ ] CLI management tool
-- [ ] Web UI for cluster management
-- [ ] Migration tools from other KV stores
-
-## Contributing
-
-We welcome contributions! Please see our contributing guidelines:
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Add tests for new functionality
-4. Ensure all tests pass (`cargo test`)
-5. Update documentation as needed
-6. Submit a pull request
-
-### Development Setup
-
-```bash
-# Clone and setup
-git clone https://github.com/your-org/ferrium
-cd ferrium
-
-# Install development dependencies
-cargo install cargo-watch
-cargo install cargo-nextest
-
-# Run tests in watch mode
-cargo watch -x "nextest run"
-```
-
-## Logo & Branding
-
-The Ferrium logo is available in multiple formats for different use cases:
-
-- **`docs/assets/logo.svg`**- Main logo for light backgrounds (README, documentation)
-- **`docs/assets/logo-dark.svg`**- Optimized version for dark themes and backgrounds
-- **`docs/assets/logo-icon.svg`**- Compact icon version for favicons and small displays
-
-### Usage Guidelines
-
-```html
-<!-- For websites and documentation -->
-<img src="docs/assets/logo.svg" alt="Ferrium" width="400"/>
-
-<!-- For dark themes -->
-<img src="docs/assets/logo-dark.svg" alt="Ferrium" width="400"/>
-
-<!-- For favicons (convert to PNG/ICO as needed) -->
-<img src="docs/assets/logo-icon.svg" alt="Ferrium" width="32"/>
-```
-
-The logo combines the iron/metal theme (Ferrium = iron) with distributed systems concepts, featuring connected nodes and modern gradients that represent the robust, interconnected nature of the system. The subtitle uses high-contrast colors to ensure readability against the metal accent elements.
+### gRPC Services (`proto/`)
+- **`ferrium.kv.KvService`**: `Set`, `Get`, `Delete`, `BatchSet`, `ListKeys`, `Exists`
+- **`ferrium.management.ManagementService`**: `Initialize`, `AddLearner`, `ChangeMembership`, `GetMetrics`, `HealthCheck`, `GetLeader`
+- **`ferrium.raft.RaftService`**: `AppendEntries`, `Vote`, `InstallSnapshot`
+
+## Part of the Agent-Native Infrastructure Toolkit
+
+| Tool | Description | Install |
+| :--- | :--- | :--- |
+| **[`ferrium`](https://github.com/raravena80/ferrium)** | Distributed key-value storage system built with Raft consensus (`openraft`), RocksDB persistence, safety guardrails, and MCP server | `brew install raravena80/tap/ferrium` |
+| **[`sshrunner`](https://github.com/raravena80/sshrunner)** | Parallel SSH command, script, and file runner with fleet drift diffing (`--diff`), ProxyJump bastion support, canary rollouts, and MCP server | `brew install raravena80/tap/sshrunner` |
+| **[`ya`](https://github.com/raravena80/ya)** | Parallel SSH command runner and recursive SCP file/directory copier (`ya scp -r`) with glob filtering, drift diffing, and MCP server | `brew install raravena80/tap/ya` |
+| **[`awsvm`](https://github.com/raravena80/awsvm)** | AWS configuration &amp; environment manager with `.awsvm` local overrides, safety guardrails, and MCP server | `brew install raravena80/tap/awsvm` |
+| **[`gotestsshd`](https://github.com/raravena80/gotestsshd)** | Lightweight embeddable SSH and SCP server in Go with fault injection for integration testing | `go get github.com/raravena80/gotestsshd` |
 
 ## License
 
-This project is licensed under the MIT OR Apache-2.0 license.
-
-## Acknowledgments
-
-- **[openraft](https://github.com/databendlabs/openraft)**- Robust Raft consensus implementation
-- **[RocksDB](https://rocksdb.org/)**- High-performance storage engine
-- **[tokio](https://tokio.rs/)**- Async runtime for Rust
-- **[actix-web](https://actix.rs/)**- Fast HTTP framework
-- **[tonic](https://github.com/hyperium/tonic)**- gRPC implementation
-- Inspired by **etcd**, **Consul**, and **TiKV**
-
----
-
-**For detailed configuration options, see [CONFIG.md](CONFIG.md)**
-
-**Ready to build distributed systems? Start with `ferrium-server --generate-config ferrium.toml`**
+Licensed under the [Apache-2.0](LICENSE) license.

@@ -3,10 +3,13 @@
 //! This library provides a distributed key-value store similar to etcd or Zookeeper,
 //! implemented in Rust using the openraft consensus protocol library.
 
+pub mod agent;
 pub mod client;
 pub mod config;
 pub mod grpc;
+pub mod mcp;
 pub mod network;
+pub mod server;
 pub mod storage;
 pub mod tls;
 

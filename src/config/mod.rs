@@ -12,17 +12,36 @@ pub type NodeId = u64;
 /// Request type for the KV operations
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum KvRequest {
-    Set { key: String, value: String },
-    Get { key: String },
-    Delete { key: String },
+    Set {
+        key: String,
+        value: String,
+    },
+    Get {
+        key: String,
+    },
+    Delete {
+        key: String,
+    },
+    Scan {
+        #[serde(default)]
+        prefix: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
 }
 
 /// Response type for KV operations
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum KvResponse {
     Set,
-    Get { value: Option<String> },
+    Get {
+        value: Option<String>,
+    },
     Delete,
+    Scan {
+        entries: std::collections::BTreeMap<String, String>,
+        has_more: bool,
+    },
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq, Default)]

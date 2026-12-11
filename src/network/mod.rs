@@ -395,6 +395,29 @@ pub mod management {
             }
         }
 
+        pub async fn scan(
+            &self,
+            prefix: Option<String>,
+            limit: Option<usize>,
+        ) -> Result<(std::collections::BTreeMap<String, String>, bool), anyhow::Error> {
+            self.raft
+                .ensure_linearizable()
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to ensure linearizability: {e}"))?;
+
+            let req = KvRequest::Scan { prefix, limit };
+            match self.raft.client_write(req).await {
+                Ok(response) => {
+                    if let KvResponse::Scan { entries, has_more } = response.data {
+                        Ok((entries, has_more))
+                    } else {
+                        Ok((std::collections::BTreeMap::new(), false))
+                    }
+                }
+                Err(e) => Err(anyhow::anyhow!("Failed to scan keys: {e}")),
+            }
+        }
+
         pub async fn is_leader(&self) -> bool {
             match self.raft.current_leader().await {
                 Some(leader_id) => leader_id == self.node_id,
@@ -864,9 +887,38 @@ pub mod api {
         req: web::Json<serde_json::Value>,
         mgmt: web::Data<ManagementApi>,
     ) -> Result<HttpResponse> {
-        let key = req["key"].as_str().unwrap();
+        let key = req["key"].as_str().unwrap_or("");
         match mgmt.read(key).await {
             Ok(value) => Ok(HttpResponse::Ok().json(json!({"key": key, "value": value}))),
+            Err(e) => Ok(HttpResponse::InternalServerError().json(json!({"error": e.to_string()}))),
+        }
+    }
+
+    pub async fn scan(
+        req: web::Json<serde_json::Value>,
+        mgmt: web::Data<ManagementApi>,
+    ) -> Result<HttpResponse> {
+        let prefix = req
+            .get("prefix")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let limit = req
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .filter(|&n| n > 0)
+            .map(|n| n as usize);
+        match mgmt.scan(prefix.clone(), limit).await {
+            Ok((entries, has_more)) => {
+                let keys: Vec<String> = entries.keys().cloned().collect();
+                Ok(HttpResponse::Ok().json(json!({
+                    "prefix": prefix,
+                    "entries": entries,
+                    "keys": keys,
+                    "count": keys.len(),
+                    "has_more": has_more
+                })))
+            }
             Err(e) => Ok(HttpResponse::InternalServerError().json(json!({"error": e.to_string()}))),
         }
     }

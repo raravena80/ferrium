@@ -1,8 +1,16 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Use protoc-prebuilt to handle protoc binary for cross-compilation
-    let (protoc_bin, _) =
-        protoc_prebuilt::init("21.12").map_err(|e| format!("Failed to initialize protoc: {e}"))?;
-    std::env::set_var("PROTOC", protoc_bin);
+    // Prefer system protoc if available, otherwise fall back to protoc-prebuilt
+    let has_system_protoc = std::env::var_os("PROTOC").is_some()
+        || std::process::Command::new("protoc")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+
+    if !has_system_protoc {
+        let (protoc_bin, _) = protoc_prebuilt::init("21.12")
+            .map_err(|e| format!("Failed to initialize protoc: {e}"))?;
+        std::env::set_var("PROTOC", protoc_bin);
+    }
 
     // Compile protobuf files into Rust code
     tonic_build::configure()

@@ -105,17 +105,17 @@ jobs:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         if [ "${{ matrix.cross }}" = "true" ]; then
-          cross build --release --target ${{ matrix.target }}
+          cross build --release --target ${{ matrix.target }} --bin ferrium --bin ferrium-server
         else
-          cargo build --release --target ${{ matrix.target }}
+          cargo build --release --target ${{ matrix.target }} --bin ferrium --bin ferrium-server
         fi
     - name: Prepare artifact
       shell: bash
       run: |
         if [ "${{ matrix.os }}" = "windows-latest" ]; then
-          mv target/${{ matrix.target }}/release/ferrium-server.exe ${{ matrix.artifact-name }}
+          cp target/${{ matrix.target }}/release/ferrium.exe ${{ matrix.artifact-name }}
         else
-          mv target/${{ matrix.target }}/release/ferrium-server ${{ matrix.artifact-name }}
+          cp target/${{ matrix.target }}/release/ferrium ${{ matrix.artifact-name }}
         fi
     - name: Debug release information
       shell: bash

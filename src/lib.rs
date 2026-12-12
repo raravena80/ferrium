@@ -3,6 +3,8 @@
 //! This library provides a distributed key-value store similar to etcd or Zookeeper,
 //! implemented in Rust using the openraft consensus protocol library.
 
+#![allow(clippy::result_large_err)]
+
 pub mod agent;
 pub mod client;
 pub mod config;

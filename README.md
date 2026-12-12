@@ -214,16 +214,6 @@ curl http://127.0.0.1:8001/leader
 - **`ferrium.management.ManagementService`**: `Initialize`, `AddLearner`, `ChangeMembership`, `GetMetrics`, `HealthCheck`, `GetLeader`
 - **`ferrium.raft.RaftService`**: `AppendEntries`, `Vote`, `InstallSnapshot`
 
-## Part of the Agent-Native Infrastructure Toolkit
-
-| Tool | Description | Install |
-| :--- | :--- | :--- |
-| **[`ferrium`](https://github.com/raravena80/ferrium)** | Distributed key-value storage system built with Raft consensus (`openraft`), RocksDB persistence, safety guardrails, and MCP server | `brew install raravena80/tap/ferrium` |
-| **[`sshrunner`](https://github.com/raravena80/sshrunner)** | Parallel SSH command, script, and file runner with fleet drift diffing (`--diff`), ProxyJump bastion support, canary rollouts, and MCP server | `brew install raravena80/tap/sshrunner` |
-| **[`ya`](https://github.com/raravena80/ya)** | Parallel SSH command runner and recursive SCP file/directory copier (`ya scp -r`) with glob filtering, drift diffing, and MCP server | `brew install raravena80/tap/ya` |
-| **[`awsvm`](https://github.com/raravena80/awsvm)** | AWS configuration &amp; environment manager with `.awsvm` local overrides, safety guardrails, and MCP server | `brew install raravena80/tap/awsvm` |
-| **[`gotestsshd`](https://github.com/raravena80/gotestsshd)** | Lightweight embeddable SSH and SCP server in Go with fault injection for integration testing | `go get github.com/raravena80/gotestsshd` |
-
 ## License
 
 Licensed under the [Apache-2.0](LICENSE) license.

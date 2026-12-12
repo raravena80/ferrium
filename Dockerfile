@@ -1,5 +1,5 @@
 # Build stage
-FROM --platform=$BUILDPLATFORM rust:1.82-slim AS builder
+FROM --platform=$BUILDPLATFORM rust:1-slim-bookworm AS builder
 
 # Docker buildx arguments for cross-compilation
 ARG TARGETPLATFORM
@@ -15,6 +15,8 @@ RUN apt-get update && apt-get install -y \
     protobuf-compiler \
     libclang-dev \
     clang \
+    cmake \
+    g++ \
     gcc \
     && rm -rf /var/lib/apt/lists/*
 
@@ -67,10 +69,13 @@ fi
 
 # Copy the correct binary based on target architecture
 RUN if [ "$TARGETARCH" = "arm64" ]; then \
+    cp target/aarch64-unknown-linux-gnu/release/ferrium /usr/local/bin/ferrium && \
     cp target/aarch64-unknown-linux-gnu/release/ferrium-server /usr/local/bin/ferrium-server; \
 elif [ "$TARGETARCH" = "amd64" ]; then \
+    cp target/x86_64-unknown-linux-gnu/release/ferrium /usr/local/bin/ferrium && \
     cp target/x86_64-unknown-linux-gnu/release/ferrium-server /usr/local/bin/ferrium-server; \
 else \
+    cp target/release/ferrium /usr/local/bin/ferrium && \
     cp target/release/ferrium-server /usr/local/bin/ferrium-server; \
 fi
 
@@ -94,11 +99,12 @@ RUN groupadd -r ferrium && useradd -r -g ferrium ferrium
 RUN mkdir -p /etc/ferrium /var/lib/ferrium && \
     chown -R ferrium:ferrium /var/lib/ferrium
 
-# Copy the binary (from the builder stage where we put it in /usr/local/bin)
+# Copy the binaries (from the builder stage where we put them in /usr/local/bin)
+COPY --from=builder /usr/local/bin/ferrium /usr/local/bin/ferrium
 COPY --from=builder /usr/local/bin/ferrium-server /usr/local/bin/ferrium-server
 
 # Set permissions
-RUN chmod +x /usr/local/bin/ferrium-server
+RUN chmod +x /usr/local/bin/ferrium /usr/local/bin/ferrium-server
 
 # Switch to non-root user
 USER ferrium

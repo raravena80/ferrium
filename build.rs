@@ -30,7 +30,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=proto/kv.proto");
     println!("cargo:rerun-if-changed=proto/management.proto");
     println!("cargo:rerun-if-changed=proto/raft.proto");
-    println!("cargo:rerun-if-changed=proto");
 
     Ok(())
 }

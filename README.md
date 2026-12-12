@@ -1,13 +1,17 @@
 <div align="center">
+<img src="assets/mascot.png" alt="Ferri — The Ferrium Mascot" width="240"/>
+
+<br/>
+
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
 <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo.svg">
-<img src="docs/assets/logo.svg" alt="Ferrium Logo" width="400"/>
+<img src="docs/assets/logo.svg" alt="Ferrium Logo" width="320"/>
 </picture>
 
 <br/>
 
-<strong>Agent-Native Distributed KV Storage with Raft Consensus &amp; MCP Server</strong>
+<strong>Agent-Native Distributed KV Storage, Atomic CAS &amp; TTL Lock Manager with Raft Consensus</strong>
 
 <br/><br/>
 
@@ -15,7 +19,9 @@
 
 </div>
 
-`ferrium` is an **agent-native distributed key-value storage system** built in Rust using the [openraft](https://github.com/databendlabs/openraft) consensus library and **RocksDB**. It provides strong linearizable consistency similar to `etcd` or `Consul`, dual-protocol APIs (HTTP REST + gRPC), deterministic JSON/JSONL CLI output, safety guardrails (`--read-only`, `--dry-run`), and a built-in **Model Context Protocol (MCP)** server over `stdio`.
+`ferrium` is an **agent-native distributed key-value storage and atomic coordination system** built in Rust using the [openraft](https://github.com/databendlabs/openraft) consensus library and **RocksDB**. It provides strong linearizable consistency similar to `etcd` or `Consul`, atomic Compare-And-Swap (`ferrium cas`), distributed TTL leases with fencing tokens (`ferrium lock`), dual-protocol APIs (HTTP REST + gRPC), safety guardrails (`--read-only`, `--dry-run`), and a built-in **Model Context Protocol (MCP)** server over `stdio`.
+
+> **Meet Ferri, the Iron-Clad Raft Lock-Keeper!** Why is a mechanic ferret wearing an `Fe` medallion and holding a golden key and cyan padlock on a wooden raft? Read the full story in **[MASCOT.md](MASCOT.md)**.
 
 <p align="center">
   <img src="assets/demo.svg" alt="ferrium animated terminal demo" width="860">

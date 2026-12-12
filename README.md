@@ -23,15 +23,17 @@
 
 ## Features
 
-### Agent-First CLI &amp; Safety Guardrails
-- **Structured Agent Output (`--output json | jsonl` / `-o json`)**: Returns a deterministic `RunReport` JSON envelope (`ok`, `operation`, `summary`, `results`) with actionable `error_category` enums (`validation_error`, `policy_blocked`, `not_leader`, `timeout`, `connection_refused`, `raft_error`).
+### Agent-First CLI, Atomic Coordination &amp; Safety Guardrails
+- **Atomic Compare-And-Swap (`ferrium cas` &amp; `ferrium_cas`)**: Optimistic concurrency control backed by monotonic Raft log versions (`--expected-version`, `--expected-value`, `--if-not-exists`). Returns `error_category: "conflict"` with `current_version` and `current_value` when preconditions fail.
+- **Distributed TTL Leases &amp; Fencing Tokens (`ferrium lock` &amp; `ferrium_lock` / `ferrium_unlock`)**: Acquire exclusive resource leases (`ferrium lock acquire group:prod-web --owner agent-1 --ttl-ms 60000 --intent "rolling restart"`) that issue monotonically increasing Raft `fencing_token`s and automatically expire if an agent crashes.
+- **Structured Agent Output (`--output json | jsonl` / `-o json`)**: Returns a deterministic `RunReport` JSON envelope (`ok`, `operation`, `summary`, `results`) with actionable `error_category` enums (`validation_error`, `policy_blocked`, `conflict`, `not_leader`, `timeout`, `connection_refused`, `raft_error`).
 - **Safety Guardrails (`--read-only`, `--dry-run`)**:
-  - `--read-only`: Blocks mutating KV and Raft cluster operations (`put`, `delete`, `init`, `add-learner`, `change-membership`) with `error_category: "policy_blocked"`.
+  - `--read-only`: Blocks mutating KV, CAS, lock, and Raft cluster operations (`put`, `cas`, `delete`, `lock`, `init`, `add-learner`, `change-membership`) with `error_category: "policy_blocked"`.
   - `--dry-run` (`-n`): Validates arguments, safety policy, and cluster endpoints without opening network connections or mutating state.
 - **Self-Discovery Subcommands**:
   - `ferrium schema`: Outputs machine-readable JSON Schema of CLI flags, `--input-json` payload, `RunReport` output envelope, and MCP tools.
   - `ferrium status` / `ferrium inventory`: Outputs cluster nodes, Raft leader, current term, commit index, and node health as structured JSON.
-- **Built-in MCP Server (`ferrium mcp`)**: Native JSON-RPC 2.0 MCP server over `stdio` exposing `ferrium_get`, `ferrium_put`, `ferrium_delete`, `ferrium_scan`, and `ferrium_cluster_status`, with one-command registration via `ferrium mcp --install`.
+- **Built-in MCP Server (`ferrium mcp`)**: Native JSON-RPC 2.0 MCP server over `stdio` exposing `ferrium_get`, `ferrium_put`, `ferrium_cas`, `ferrium_delete`, `ferrium_scan`, `ferrium_lock`, `ferrium_unlock`, and `ferrium_cluster_status`, with one-command registration via `ferrium mcp --install`.
 
 ### Core Distributed System
 - **Raft Consensus Protocol**: Built on `openraft` for strong linearizable consistency and fault tolerance.
@@ -78,8 +80,10 @@ Commands:
   serve    Start a Ferrium Raft consensus + KV storage node (HTTP + gRPC) [aliases: server]
   get      Read a linearizable value by key from the Ferrium cluster
   put      Write a key-value pair through Raft consensus [aliases: set]
+  cas      Atomic Compare-And-Swap (CAS) on a key through Raft consensus
   delete   Delete a key through Raft consensus [aliases: del]
   scan     Scan/list keys and values with optional prefix and limit [aliases: list]
+  lock     Acquire, release, or inspect distributed TTL leases with Raft fencing tokens [aliases: lease]
   status   Output cluster nodes, Raft leader/term/commit index, and health [aliases: inventory]
   cluster  Manage Raft cluster membership and initialization
   mcp      Start the built-in Model Context Protocol (MCP) server over stdio (or register via --install)
@@ -117,6 +121,12 @@ ferrium cluster init --endpoints 127.0.0.1:8001 --output json
 ```bash
 # Write a key-value pair with structured JSON output
 ferrium put service/web/version "1.26.2" --endpoints 127.0.0.1:8001 -o json
+
+# Atomic Compare-And-Swap (CAS) conditioned on Raft log version
+ferrium cas service/web/version "1.27.0" --expected-version 2 --endpoints 127.0.0.1:8001 -o json
+
+# Acquire a distributed TTL lease with a monotonic Raft fencing token
+ferrium lock acquire group:prod-web --owner agent-1 --ttl-ms 60000 --intent "rolling restart" -o json
 
 # Read a key with linearizable consistency
 ferrium get service/web/version --endpoints 127.0.0.1:8001 -o json

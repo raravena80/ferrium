@@ -263,6 +263,8 @@ pub async fn run_server(opts: ServerOptions) -> std::io::Result<()> {
                 .route("/write", web::post().to(api::write))
                 .route("/read", web::post().to(api::read))
                 .route("/scan", web::post().to(api::scan))
+                .route("/cas", web::post().to(api::cas))
+                .route("/lock", web::post().to(api::lock))
                 .route("/raft/append-entries", web::post().to(api::append_entries))
                 .route("/raft/vote", web::post().to(api::vote))
                 .route(

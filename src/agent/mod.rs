@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::client::FerriumClient;
-use crate::config::{FerriumConfig, NodeId};
+use crate::config::{FerriumConfig, LeaseEntry, NodeId};
 use crate::tls::ClientTlsConfig;
 use crate::FerriumError;
 
@@ -17,6 +17,7 @@ use crate::FerriumError;
 pub enum ErrorCategory {
     ValidationError,
     PolicyBlocked,
+    Conflict,
     NotLeader,
     Timeout,
     ConnectionRefused,
@@ -70,6 +71,14 @@ pub struct OperationResult {
     pub key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease: Option<LeaseEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub found: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -166,6 +175,22 @@ pub struct InputPayload {
     #[serde(default)]
     pub value: Option<String>,
     #[serde(default)]
+    pub expected_version: Option<u64>,
+    #[serde(default)]
+    pub expected_value: Option<String>,
+    #[serde(default)]
+    pub if_not_exists: Option<bool>,
+    #[serde(default)]
+    pub resource: Option<String>,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
+    #[serde(default)]
+    pub intent: Option<String>,
+    #[serde(default)]
+    pub fencing_token: Option<u64>,
+    #[serde(default)]
     pub prefix: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
@@ -210,7 +235,14 @@ pub fn is_mutating_operation(op: &str) -> bool {
         op,
         "put"
             | "set"
+            | "cas"
             | "delete"
+            | "lock_acquire"
+            | "lock-acquire"
+            | "lock"
+            | "lock_release"
+            | "lock-release"
+            | "unlock"
             | "init"
             | "add_learner"
             | "add-learner"
@@ -286,11 +318,11 @@ pub async fn execute_operation(
                 );
             }
         }
-        "put" | "set" => {
+        "put" | "set" | "cas" => {
             if payload.key.as_deref().unwrap_or("").is_empty() {
                 return RunReport::validation_err(
                     &op,
-                    "operation 'put' requires a non-empty 'key'".to_string(),
+                    format!("operation '{op}' requires a non-empty 'key'"),
                     read_only,
                     dry_run,
                 );
@@ -298,7 +330,23 @@ pub async fn execute_operation(
             if payload.value.is_none() {
                 return RunReport::validation_err(
                     &op,
-                    "operation 'put' requires a 'value'".to_string(),
+                    format!("operation '{op}' requires a 'value'"),
+                    read_only,
+                    dry_run,
+                );
+            }
+        }
+        "lock_acquire" | "lock-acquire" | "lock" | "lock_release" | "lock-release" | "unlock"
+        | "lock_status" | "lock-status" => {
+            let res_name = payload
+                .resource
+                .as_deref()
+                .or(payload.key.as_deref())
+                .unwrap_or("");
+            if res_name.is_empty() {
+                return RunReport::validation_err(
+                    &op,
+                    format!("operation '{op}' requires a non-empty 'resource'"),
                     read_only,
                     dry_run,
                 );
@@ -465,6 +513,149 @@ pub async fn execute_operation(
                     }
                 }
                 Err(e) => error_report("delete", Some(key), e, start, read_only, dry_run),
+            }
+        }
+        "cas" => {
+            let key = payload.key.clone().unwrap_or_default();
+            let value = payload.value.clone().unwrap_or_default();
+            let exp_ver = payload.expected_version;
+            let exp_val = payload.expected_value.clone();
+            let if_nx = payload.if_not_exists.unwrap_or(false);
+            match client
+                .cas(key.clone(), value.clone(), exp_ver, exp_val, if_nx)
+                .await
+            {
+                Ok((swapped, version, cur_val, cur_ver)) => {
+                    let elapsed = start.elapsed().as_millis() as u64;
+                    let err_msg = if swapped {
+                        None
+                    } else {
+                        Some(format!(
+                            "CAS precondition failed for key '{key}': current_version={cur_ver:?}, current_value={cur_val:?}"
+                        ))
+                    };
+                    let err_cat = if swapped {
+                        None
+                    } else {
+                        Some(ErrorCategory::Conflict)
+                    };
+                    RunReport {
+                        ok: swapped,
+                        operation: "cas".to_string(),
+                        error: err_msg.clone(),
+                        error_category: err_cat,
+                        summary: RunSummary {
+                            total: 1,
+                            succeeded: usize::from(swapped),
+                            failed: usize::from(!swapped),
+                            duration_ms: elapsed,
+                            read_only,
+                            dry_run,
+                        },
+                        results: vec![OperationResult {
+                            operation: "cas".to_string(),
+                            key: Some(key),
+                            value: if swapped { Some(value) } else { None },
+                            version: Some(version),
+                            current_value: cur_val,
+                            current_version: cur_ver,
+                            ok: swapped,
+                            dry_run,
+                            duration_ms: elapsed,
+                            error: err_msg,
+                            error_category: err_cat,
+                            ..Default::default()
+                        }],
+                    }
+                }
+                Err(e) => error_report("cas", Some(key), e, start, read_only, dry_run),
+            }
+        }
+        "lock_acquire" | "lock-acquire" | "lock" | "lock_release" | "lock-release" | "unlock"
+        | "lock_status" | "lock-status" => {
+            let action = match op.as_str() {
+                "lock_acquire" | "lock-acquire" | "lock" => "acquire",
+                "lock_release" | "lock-release" | "unlock" => "release",
+                _ => "status",
+            };
+            let resource = payload
+                .resource
+                .clone()
+                .or_else(|| payload.key.clone())
+                .unwrap_or_default();
+            let owner = payload
+                .owner
+                .clone()
+                .unwrap_or_else(|| "ferrium-agent".to_string());
+            let ttl_ms = payload.ttl_ms.unwrap_or(60_000);
+            let intent = payload.intent.clone();
+            let token = payload.fencing_token;
+
+            match client
+                .lock(
+                    action,
+                    resource.clone(),
+                    owner.clone(),
+                    ttl_ms,
+                    intent,
+                    token,
+                )
+                .await
+            {
+                Ok((acquired, lease)) => {
+                    let elapsed = start.elapsed().as_millis() as u64;
+                    let is_ok = if action == "status" { true } else { acquired };
+                    let err_msg = if is_ok {
+                        None
+                    } else if let Some(ref holder) = lease {
+                        Some(format!(
+                            "lock on '{resource}' is held by '{}' (fencing_token={}, expires_at_ms={})",
+                            holder.owner, holder.fencing_token, holder.expires_at_ms
+                        ))
+                    } else {
+                        Some(format!("lock {action} failed for resource '{resource}'"))
+                    };
+                    let err_cat = if is_ok {
+                        None
+                    } else {
+                        Some(ErrorCategory::Conflict)
+                    };
+                    RunReport {
+                        ok: is_ok,
+                        operation: format!("lock_{action}"),
+                        error: err_msg.clone(),
+                        error_category: err_cat,
+                        summary: RunSummary {
+                            total: 1,
+                            succeeded: usize::from(is_ok),
+                            failed: usize::from(!is_ok),
+                            duration_ms: elapsed,
+                            read_only,
+                            dry_run,
+                        },
+                        results: vec![OperationResult {
+                            operation: format!("lock_{action}"),
+                            key: Some(resource),
+                            version: lease.as_ref().map(|l| l.fencing_token),
+                            lease,
+                            found: Some(acquired),
+                            ok: is_ok,
+                            dry_run,
+                            duration_ms: elapsed,
+                            error: err_msg,
+                            error_category: err_cat,
+                            ..Default::default()
+                        }],
+                    }
+                }
+                Err(e) => error_report(
+                    &format!("lock_{action}"),
+                    Some(resource),
+                    e,
+                    start,
+                    read_only,
+                    dry_run,
+                ),
             }
         }
         "scan" | "list" => {
@@ -719,8 +910,10 @@ pub fn build_schema_doc() -> Value {
             {"name": "serve", "description": "Start a Ferrium Raft consensus + KV storage node (HTTP + gRPC)"},
             {"name": "get", "description": "Read a linearizable value by key from the Ferrium cluster"},
             {"name": "put", "description": "Write a key-value pair through Raft consensus"},
+            {"name": "cas", "description": "Atomic Compare-And-Swap on a key (--expected-version, --expected-value, --if-not-exists)"},
             {"name": "delete", "description": "Delete a key through Raft consensus"},
             {"name": "scan", "description": "List/scan keys and values with optional prefix and limit"},
+            {"name": "lock", "description": "Acquire, release, or inspect distributed TTL leases with Raft fencing tokens"},
             {"name": "status", "description": "Output Raft cluster nodes, leader, term, commit index, and health"},
             {"name": "cluster", "description": "Manage Raft cluster lifecycle (init, add-learner, change-membership, status)"},
             {"name": "mcp", "description": "Start the built-in Model Context Protocol (MCP) server over stdio (or register via --install)"},
@@ -761,6 +954,7 @@ pub fn build_schema_doc() -> Value {
                     "enum": [
                         "validation_error",
                         "policy_blocked",
+                        "conflict",
                         "not_leader",
                         "timeout",
                         "connection_refused",
@@ -855,6 +1049,31 @@ pub fn print_report(report: &RunReport, format: OutputFormat) {
                     }
                     "delete" => {
                         println!("DELETED ({})", res.key.as_deref().unwrap_or(""));
+                    }
+                    "cas" => {
+                        println!(
+                            "SWAPPED ({}, version={})",
+                            res.key.as_deref().unwrap_or(""),
+                            res.version.unwrap_or(0)
+                        );
+                    }
+                    "lock_acquire" | "lock_release" | "lock_status" => {
+                        if let Some(ref lease) = res.lease {
+                            println!(
+                                "✓ {} resource={} owner={} fencing_token={} expires_at_ms={}",
+                                res.operation,
+                                lease.resource,
+                                lease.owner,
+                                lease.fencing_token,
+                                lease.expires_at_ms
+                            );
+                        } else {
+                            println!(
+                                "✓ {} resource={} (unlocked)",
+                                res.operation,
+                                res.key.as_deref().unwrap_or("")
+                            );
+                        }
                     }
                     "scan" => {
                         if let Some(ref entries) = res.entries {

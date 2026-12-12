@@ -9,7 +9,20 @@ use std::time::Duration;
 /// Node ID type - using u64 as mentioned in the user's requirements
 pub type NodeId = u64;
 
-/// Request type for the KV operations
+/// Distributed TTL lease / lock metadata stored in the Raft state machine
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct LeaseEntry {
+    pub resource: String,
+    pub owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
+    pub fencing_token: u64,
+    pub acquired_at_ms: u64,
+    pub expires_at_ms: u64,
+    pub ttl_ms: u64,
+}
+
+/// Request type for the KV and coordination operations
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum KvRequest {
     Set {
@@ -28,9 +41,37 @@ pub enum KvRequest {
         #[serde(default)]
         limit: Option<usize>,
     },
+    Cas {
+        key: String,
+        value: String,
+        #[serde(default)]
+        expected_version: Option<u64>,
+        #[serde(default)]
+        expected_value: Option<String>,
+        #[serde(default)]
+        if_not_exists: bool,
+    },
+    AcquireLock {
+        resource: String,
+        owner: String,
+        ttl_ms: u64,
+        now_ms: u64,
+        #[serde(default)]
+        intent: Option<String>,
+    },
+    ReleaseLock {
+        resource: String,
+        owner: String,
+        #[serde(default)]
+        fencing_token: Option<u64>,
+    },
+    GetLock {
+        resource: String,
+        now_ms: u64,
+    },
 }
 
-/// Response type for KV operations
+/// Response type for KV and coordination operations
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum KvResponse {
     Set,
@@ -41,6 +82,16 @@ pub enum KvResponse {
     Scan {
         entries: std::collections::BTreeMap<String, String>,
         has_more: bool,
+    },
+    Cas {
+        swapped: bool,
+        version: u64,
+        current_value: Option<String>,
+        current_version: Option<u64>,
+    },
+    Lock {
+        acquired: bool,
+        lease: Option<LeaseEntry>,
     },
 }
 
@@ -74,6 +125,10 @@ openraft::declare_raft_types!(
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub struct KvSnapshot {
     pub data: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub versions: std::collections::HashMap<String, u64>,
+    #[serde(default)]
+    pub leases: std::collections::HashMap<String, LeaseEntry>,
 }
 
 /// Complete Ferrium configuration structure

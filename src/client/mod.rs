@@ -5,6 +5,7 @@ use reqwest::Client;
 use serde_json::json;
 use tracing::{debug, error};
 
+use crate::config::LeaseEntry;
 use crate::tls::ClientTlsConfig;
 use crate::{FerriumError, KvRequest, NodeId};
 
@@ -371,6 +372,79 @@ impl FerriumClient {
             .unwrap_or(false);
 
         Ok((entries, has_more))
+    }
+
+    /// Atomic Compare-And-Swap (CAS) on a key
+    pub async fn cas(
+        &mut self,
+        key: String,
+        value: String,
+        expected_version: Option<u64>,
+        expected_value: Option<String>,
+        if_not_exists: bool,
+    ) -> Result<(bool, u64, Option<String>, Option<u64>), FerriumError> {
+        let leader = self.get_leader().await?;
+        let payload = json!({
+            "key": key,
+            "value": value,
+            "expected_version": expected_version,
+            "expected_value": expected_value,
+            "if_not_exists": if_not_exists,
+        });
+
+        let result = self.send_request(&leader, "cas", payload).await?;
+        if let Some(error) = result.get("error") {
+            return Err(FerriumError::Raft(format!("CAS failed: {error}")));
+        }
+
+        let swapped = result
+            .get("swapped")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let version = result.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
+        let current_value = result
+            .get("current_value")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let current_version = result.get("current_version").and_then(|v| v.as_u64());
+
+        Ok((swapped, version, current_value, current_version))
+    }
+
+    /// Acquire, release, or inspect a distributed TTL lock
+    pub async fn lock(
+        &mut self,
+        action: &str,
+        resource: String,
+        owner: String,
+        ttl_ms: u64,
+        intent: Option<String>,
+        fencing_token: Option<u64>,
+    ) -> Result<(bool, Option<LeaseEntry>), FerriumError> {
+        let leader = self.get_leader().await?;
+        let payload = json!({
+            "action": action,
+            "resource": resource,
+            "owner": owner,
+            "ttl_ms": ttl_ms,
+            "intent": intent,
+            "fencing_token": fencing_token,
+        });
+
+        let result = self.send_request(&leader, "lock", payload).await?;
+        if let Some(error) = result.get("error") {
+            return Err(FerriumError::Raft(format!("Lock failed: {error}")));
+        }
+
+        let acquired = result
+            .get("acquired")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let lease: Option<LeaseEntry> = result
+            .get("lease")
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+
+        Ok((acquired, lease))
     }
 
     /// Check health of a specific node address

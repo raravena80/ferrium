@@ -63,6 +63,22 @@ struct ToolArgs {
     #[serde(default)]
     value: Option<String>,
     #[serde(default)]
+    expected_version: Option<u64>,
+    #[serde(default)]
+    expected_value: Option<String>,
+    #[serde(default)]
+    if_not_exists: Option<bool>,
+    #[serde(default)]
+    resource: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    ttl_ms: Option<u64>,
+    #[serde(default)]
+    intent: Option<String>,
+    #[serde(default)]
+    fencing_token: Option<u64>,
+    #[serde(default)]
     prefix: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
@@ -110,6 +126,24 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "ferrium_cas",
+            "description": "Atomic Compare-And-Swap (CAS) on a key in the Ferrium Raft cluster using expected_version, expected_value, or if_not_exists preconditions.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["key", "value"],
+                "properties": {
+                    "key": {"type": "string", "description": "Key to conditionally update"},
+                    "value": {"type": "string", "description": "New value to store if preconditions pass"},
+                    "expected_version": {"type": "integer", "description": "Expected Raft log version of the key"},
+                    "expected_value": {"type": "string", "description": "Expected current value of the key"},
+                    "if_not_exists": {"type": "boolean", "description": "Only set the key if it does not currently exist"},
+                    "endpoints": {"type": "array", "items": {"type": "string"}, "description": "Optional Ferrium node HTTP addresses"},
+                    "read_only": {"type": "boolean", "description": "Enforce read-only policy check"},
+                    "dry_run": {"type": "boolean", "description": "Validate policy without writing"}
+                }
+            }
+        },
+        {
             "name": "ferrium_delete",
             "description": "Delete a key from the Ferrium Raft cluster (blocked if --read-only is enabled).",
             "inputSchema": {
@@ -133,6 +167,39 @@ pub fn tool_definitions() -> Value {
                     "limit": {"type": "integer", "description": "Maximum number of keys to return"},
                     "endpoints": {"type": "array", "items": {"type": "string"}, "description": "Optional Ferrium node HTTP addresses"},
                     "dry_run": {"type": "boolean", "description": "Validate request without connecting"}
+                }
+            }
+        },
+        {
+            "name": "ferrium_lock",
+            "description": "Acquire a distributed TTL lease/mutex lock on a resource with a monotonic Raft fencing_token.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["resource"],
+                "properties": {
+                    "resource": {"type": "string", "description": "Resource identifier to lock (e.g. 'group:prod-web' or 'deploy:api')"},
+                    "owner": {"type": "string", "description": "Agent or session identifier acquiring the lock"},
+                    "ttl_ms": {"type": "integer", "description": "Lease time-to-live in milliseconds (default 60000)"},
+                    "intent": {"type": "string", "description": "Human/agent-readable reason for holding the lock"},
+                    "endpoints": {"type": "array", "items": {"type": "string"}, "description": "Optional Ferrium node HTTP addresses"},
+                    "read_only": {"type": "boolean", "description": "Enforce read-only policy check"},
+                    "dry_run": {"type": "boolean", "description": "Validate policy without locking"}
+                }
+            }
+        },
+        {
+            "name": "ferrium_unlock",
+            "description": "Release a distributed TTL lease/mutex lock held by owner (and optional fencing_token).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["resource"],
+                "properties": {
+                    "resource": {"type": "string", "description": "Resource identifier to unlock"},
+                    "owner": {"type": "string", "description": "Agent or session identifier releasing the lock"},
+                    "fencing_token": {"type": "integer", "description": "Optional fencing token to verify before release"},
+                    "endpoints": {"type": "array", "items": {"type": "string"}, "description": "Optional Ferrium node HTTP addresses"},
+                    "read_only": {"type": "boolean", "description": "Enforce read-only policy check"},
+                    "dry_run": {"type": "boolean", "description": "Validate policy without unlocking"}
                 }
             }
         },
@@ -353,8 +420,11 @@ impl McpServer {
         let op = match params.name.as_str() {
             "ferrium_get" => "get",
             "ferrium_put" => "put",
+            "ferrium_cas" => "cas",
             "ferrium_delete" => "delete",
             "ferrium_scan" => "scan",
+            "ferrium_lock" => "lock_acquire",
+            "ferrium_unlock" => "lock_release",
             "ferrium_cluster_status" => "status",
             unknown => {
                 let rep = RunReport::validation_err(
@@ -396,6 +466,14 @@ impl McpServer {
             endpoints: Some(endpoints.clone()),
             key: args.key,
             value: args.value,
+            expected_version: args.expected_version,
+            expected_value: args.expected_value,
+            if_not_exists: args.if_not_exists,
+            resource: args.resource,
+            owner: args.owner,
+            ttl_ms: args.ttl_ms,
+            intent: args.intent,
+            fencing_token: args.fencing_token,
             prefix: args.prefix,
             limit: args.limit,
             node_id: args.node_id,
@@ -461,7 +539,7 @@ mod tests {
         assert_eq!(r1["result"]["serverInfo"]["name"], "ferrium");
 
         let r3: Value = serde_json::from_str(lines[2]).unwrap();
-        assert_eq!(r3["result"]["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(r3["result"]["tools"].as_array().unwrap().len(), 8);
 
         let r4: Value = serde_json::from_str(lines[3]).unwrap();
         assert_eq!(r4["result"]["isError"], true);

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use tracing::info;
 
-use crate::config::{KvRequest, KvResponse, KvSnapshot, Node, NodeId, TypeConfig};
+use crate::config::{KvRequest, KvResponse, KvSnapshot, LeaseEntry, Node, NodeId, TypeConfig};
 
 const CF_LOG: &str = "log";
 const CF_STATE: &str = "state";
@@ -23,6 +23,10 @@ const CF_STATE: &str = "state";
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct KvStateMachine {
     pub data: BTreeMap<String, String>,
+    #[serde(default)]
+    pub versions: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub leases: BTreeMap<String, LeaseEntry>,
     pub last_applied_log_id: Option<LogId<NodeId>>,
     pub last_membership: StoredMembership<NodeId, Node>,
 }
@@ -90,6 +94,8 @@ impl FerriiteStorage {
             .map_err(|e| StorageIOError::<NodeId>::read(&e))?;
 
         self.state_machine.data = kv_snapshot.data.into_iter().collect();
+        self.state_machine.versions = kv_snapshot.versions.into_iter().collect();
+        self.state_machine.leases = kv_snapshot.leases.into_iter().collect();
         Ok(())
     }
 
@@ -169,6 +175,20 @@ impl RaftSnapshotBuilder<TypeConfig> for FerriiteSnapshotBuilder {
                 .storage
                 .state_machine
                 .data
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            versions: self
+                .storage
+                .state_machine
+                .versions
+                .iter()
+                .map(|(k, v)| (k.clone(), *v))
+                .collect(),
+            leases: self
+                .storage
+                .state_machine
+                .leases
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
@@ -322,6 +342,9 @@ impl RaftStorage<TypeConfig> for FerriiteStorage {
                 EntryPayload::Normal(req) => match req {
                     KvRequest::Set { key, value } => {
                         self.state_machine.data.insert(key.clone(), value.clone());
+                        self.state_machine
+                            .versions
+                            .insert(key.clone(), entry.log_id.index);
                         responses.push(KvResponse::Set);
                     }
                     KvRequest::Get { key } => {
@@ -330,6 +353,7 @@ impl RaftStorage<TypeConfig> for FerriiteStorage {
                     }
                     KvRequest::Delete { key } => {
                         self.state_machine.data.remove(key);
+                        self.state_machine.versions.remove(key);
                         responses.push(KvResponse::Delete);
                     }
                     KvRequest::Scan { prefix, limit } => {
@@ -347,6 +371,129 @@ impl RaftStorage<TypeConfig> for FerriiteStorage {
                             }
                         }
                         responses.push(KvResponse::Scan { entries, has_more });
+                    }
+                    KvRequest::Cas {
+                        key,
+                        value,
+                        expected_version,
+                        expected_value,
+                        if_not_exists,
+                    } => {
+                        let cur_val = self.state_machine.data.get(key).cloned();
+                        let cur_ver = self
+                            .state_machine
+                            .versions
+                            .get(key)
+                            .copied()
+                            .or_else(|| cur_val.as_ref().map(|_| 1));
+
+                        let matches_precondition = if *if_not_exists {
+                            cur_val.is_none()
+                        } else {
+                            let ver_ok = match expected_version {
+                                Some(exp_v) => cur_ver == Some(*exp_v),
+                                None => true,
+                            };
+                            let val_ok = match expected_value {
+                                Some(exp_val) => cur_val.as_ref() == Some(exp_val),
+                                None => true,
+                            };
+                            ver_ok && val_ok
+                        };
+
+                        if matches_precondition {
+                            let new_ver = entry.log_id.index;
+                            self.state_machine.data.insert(key.clone(), value.clone());
+                            self.state_machine.versions.insert(key.clone(), new_ver);
+                            responses.push(KvResponse::Cas {
+                                swapped: true,
+                                version: new_ver,
+                                current_value: Some(value.clone()),
+                                current_version: Some(new_ver),
+                            });
+                        } else {
+                            responses.push(KvResponse::Cas {
+                                swapped: false,
+                                version: cur_ver.unwrap_or(0),
+                                current_value: cur_val,
+                                current_version: cur_ver,
+                            });
+                        }
+                    }
+                    KvRequest::AcquireLock {
+                        resource,
+                        owner,
+                        ttl_ms,
+                        now_ms,
+                        intent,
+                    } => {
+                        let existing = self.state_machine.leases.get(resource).cloned();
+                        let can_acquire = match &existing {
+                            None => true,
+                            Some(lease) => *now_ms >= lease.expires_at_ms || lease.owner == *owner,
+                        };
+
+                        if can_acquire {
+                            let fencing_token = entry.log_id.index;
+                            let lease = LeaseEntry {
+                                resource: resource.clone(),
+                                owner: owner.clone(),
+                                intent: intent.clone(),
+                                fencing_token,
+                                acquired_at_ms: *now_ms,
+                                expires_at_ms: now_ms.saturating_add(*ttl_ms),
+                                ttl_ms: *ttl_ms,
+                            };
+                            self.state_machine
+                                .leases
+                                .insert(resource.clone(), lease.clone());
+                            responses.push(KvResponse::Lock {
+                                acquired: true,
+                                lease: Some(lease),
+                            });
+                        } else {
+                            responses.push(KvResponse::Lock {
+                                acquired: false,
+                                lease: existing,
+                            });
+                        }
+                    }
+                    KvRequest::ReleaseLock {
+                        resource,
+                        owner,
+                        fencing_token,
+                    } => {
+                        let existing = self.state_machine.leases.get(resource).cloned();
+                        match existing {
+                            Some(lease)
+                                if lease.owner == *owner
+                                    && fencing_token.is_none_or(|t| t == lease.fencing_token) =>
+                            {
+                                self.state_machine.leases.remove(resource);
+                                responses.push(KvResponse::Lock {
+                                    acquired: true,
+                                    lease: Some(lease),
+                                });
+                            }
+                            other => {
+                                responses.push(KvResponse::Lock {
+                                    acquired: false,
+                                    lease: other,
+                                });
+                            }
+                        }
+                    }
+                    KvRequest::GetLock { resource, now_ms } => {
+                        let active = self
+                            .state_machine
+                            .leases
+                            .get(resource)
+                            .filter(|l| *now_ms < l.expires_at_ms)
+                            .cloned();
+                        responses.push(KvResponse::Lock {
+                            acquired: active.is_some(),
+                            lease: active,
+                        });
                     }
                 },
                 EntryPayload::Membership(mem) => {
@@ -384,6 +531,8 @@ impl RaftStorage<TypeConfig> for FerriiteStorage {
         // Update state machine
         self.state_machine = KvStateMachine {
             data: snapshot_data.data.into_iter().collect(),
+            versions: snapshot_data.versions.into_iter().collect(),
+            leases: snapshot_data.leases.into_iter().collect(),
             last_applied_log_id: meta.last_log_id,
             last_membership: meta.last_membership.clone(),
         };

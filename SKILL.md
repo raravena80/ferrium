@@ -91,6 +91,9 @@ Or configure manually:
 Exposed MCP tools:
 - `ferrium_get`: Read a linearizable value by key.
 - `ferrium_put`: Write a key-value pair via Raft consensus (blocked in `--read-only` mode).
+- `ferrium_cas`: Atomic Compare-And-Swap (`expected_version`, `expected_value`, `if_not_exists`).
 - `ferrium_delete`: Delete a key via Raft consensus (blocked in `--read-only` mode).
 - `ferrium_scan`: List/scan keys and values with optional `prefix` and `limit`.
+- `ferrium_lock`: Acquire a distributed TTL lease/mutex lock on a resource with a monotonic Raft `fencing_token`.
+- `ferrium_unlock`: Release a distributed TTL lease held by `owner`.
 - `ferrium_cluster_status`: Inspect Raft cluster nodes, leader, term, commit index, and health.

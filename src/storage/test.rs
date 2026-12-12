@@ -612,3 +612,148 @@ async fn test_binary_key_conversion_helpers() {
     let recovered_values: Vec<_> = binary_keys.iter().map(|k| bin_to_id(k)).collect();
     assert_eq!(values, recovered_values, "Binary keys don't sort correctly");
 }
+
+#[tokio::test]
+async fn test_cas_and_distributed_locks() {
+    let (mut storage, _temp_dir) = create_test_storage().await;
+
+    // 1. CAS --if-not-exists succeeds on new key at log index 1
+    let e1 = create_test_entry(
+        1,
+        1,
+        KvRequest::Cas {
+            key: "service/web/replicas".to_string(),
+            value: "3".to_string(),
+            expected_version: None,
+            expected_value: None,
+            if_not_exists: true,
+        },
+    );
+    let r1 = storage.apply_to_state_machine(&[e1]).await.unwrap();
+    assert!(matches!(
+        r1[0],
+        KvResponse::Cas {
+            swapped: true,
+            version: 1,
+            ..
+        }
+    ));
+
+    // 2. CAS --if-not-exists fails when key already exists
+    let e2 = create_test_entry(
+        2,
+        1,
+        KvRequest::Cas {
+            key: "service/web/replicas".to_string(),
+            value: "5".to_string(),
+            expected_version: None,
+            expected_value: None,
+            if_not_exists: true,
+        },
+    );
+    let r2 = storage.apply_to_state_machine(&[e2]).await.unwrap();
+    assert!(matches!(
+        r2[0],
+        KvResponse::Cas {
+            swapped: false,
+            version: 1,
+            current_version: Some(1),
+            ..
+        }
+    ));
+
+    // 3. CAS with matching expected_version=1 succeeds and updates version to 3
+    let e3 = create_test_entry(
+        3,
+        1,
+        KvRequest::Cas {
+            key: "service/web/replicas".to_string(),
+            value: "5".to_string(),
+            expected_version: Some(1),
+            expected_value: None,
+            if_not_exists: false,
+        },
+    );
+    let r3 = storage.apply_to_state_machine(&[e3]).await.unwrap();
+    assert!(matches!(
+        r3[0],
+        KvResponse::Cas {
+            swapped: true,
+            version: 3,
+            ..
+        }
+    ));
+
+    // 4. Acquire lock for agent-1 at t=1000ms with ttl=5000ms -> fencing_token=4
+    let e4 = create_test_entry(
+        4,
+        1,
+        KvRequest::AcquireLock {
+            resource: "group:prod-web".to_string(),
+            owner: "agent-1".to_string(),
+            ttl_ms: 5000,
+            now_ms: 1000,
+            intent: Some("rolling restart".to_string()),
+        },
+    );
+    let r4 = storage.apply_to_state_machine(&[e4]).await.unwrap();
+    match &r4[0] {
+        KvResponse::Lock {
+            acquired: true,
+            lease: Some(l),
+        } => {
+            assert_eq!(l.fencing_token, 4);
+            assert_eq!(l.owner, "agent-1");
+            assert_eq!(l.expires_at_ms, 6000);
+        }
+        other => panic!("unexpected response: {other:?}"),
+    }
+
+    // 5. Competing agent-2 cannot acquire lock before TTL expires (t=3000ms < 6000ms)
+    let e5 = create_test_entry(
+        5,
+        1,
+        KvRequest::AcquireLock {
+            resource: "group:prod-web".to_string(),
+            owner: "agent-2".to_string(),
+            ttl_ms: 5000,
+            now_ms: 3000,
+            intent: Some("conflicting deploy".to_string()),
+        },
+    );
+    let r5 = storage.apply_to_state_machine(&[e5]).await.unwrap();
+    match &r5[0] {
+        KvResponse::Lock {
+            acquired: false,
+            lease: Some(l),
+        } => {
+            assert_eq!(l.owner, "agent-1");
+            assert_eq!(l.fencing_token, 4);
+        }
+        other => panic!("unexpected response: {other:?}"),
+    }
+
+    // 6. After TTL expires (t=7000ms >= 6000ms), agent-2 acquires lock with higher fencing_token=6
+    let e6 = create_test_entry(
+        6,
+        1,
+        KvRequest::AcquireLock {
+            resource: "group:prod-web".to_string(),
+            owner: "agent-2".to_string(),
+            ttl_ms: 5000,
+            now_ms: 7000,
+            intent: Some("post-expiry takeover".to_string()),
+        },
+    );
+    let r6 = storage.apply_to_state_machine(&[e6]).await.unwrap();
+    match &r6[0] {
+        KvResponse::Lock {
+            acquired: true,
+            lease: Some(l),
+        } => {
+            assert_eq!(l.owner, "agent-2");
+            assert_eq!(l.fencing_token, 6);
+        }
+        other => panic!("unexpected response: {other:?}"),
+    }
+}

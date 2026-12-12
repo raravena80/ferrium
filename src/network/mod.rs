@@ -418,6 +418,92 @@ pub mod management {
             }
         }
 
+        pub async fn cas(
+            &self,
+            key: String,
+            value: String,
+            expected_version: Option<u64>,
+            expected_value: Option<String>,
+            if_not_exists: bool,
+        ) -> Result<KvResponse, anyhow::Error> {
+            let req = KvRequest::Cas {
+                key,
+                value,
+                expected_version,
+                expected_value,
+                if_not_exists,
+            };
+            let response = self
+                .raft
+                .client_write(req)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to execute CAS: {e}"))?;
+            Ok(response.data)
+        }
+
+        pub async fn acquire_lock(
+            &self,
+            resource: String,
+            owner: String,
+            ttl_ms: u64,
+            intent: Option<String>,
+        ) -> Result<KvResponse, anyhow::Error> {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let req = KvRequest::AcquireLock {
+                resource,
+                owner,
+                ttl_ms,
+                now_ms,
+                intent,
+            };
+            let response = self
+                .raft
+                .client_write(req)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to acquire lock: {e}"))?;
+            Ok(response.data)
+        }
+
+        pub async fn release_lock(
+            &self,
+            resource: String,
+            owner: String,
+            fencing_token: Option<u64>,
+        ) -> Result<KvResponse, anyhow::Error> {
+            let req = KvRequest::ReleaseLock {
+                resource,
+                owner,
+                fencing_token,
+            };
+            let response = self
+                .raft
+                .client_write(req)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to release lock: {e}"))?;
+            Ok(response.data)
+        }
+
+        pub async fn get_lock(&self, resource: String) -> Result<KvResponse, anyhow::Error> {
+            self.raft
+                .ensure_linearizable()
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to ensure linearizability: {e}"))?;
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let req = KvRequest::GetLock { resource, now_ms };
+            let response = self
+                .raft
+                .client_write(req)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to query lock: {e}"))?;
+            Ok(response.data)
+        }
+
         pub async fn is_leader(&self) -> bool {
             match self.raft.current_leader().await {
                 Some(leader_id) => leader_id == self.node_id,
@@ -919,6 +1005,77 @@ pub mod api {
                     "has_more": has_more
                 })))
             }
+            Err(e) => Ok(HttpResponse::InternalServerError().json(json!({"error": e.to_string()}))),
+        }
+    }
+
+    pub async fn cas(
+        req: web::Json<serde_json::Value>,
+        mgmt: web::Data<ManagementApi>,
+    ) -> Result<HttpResponse> {
+        let key = req["key"].as_str().unwrap_or("").to_string();
+        let value = req["value"].as_str().unwrap_or("").to_string();
+        let expected_version = req.get("expected_version").and_then(|v| v.as_u64());
+        let expected_value = req
+            .get("expected_value")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let if_not_exists = req
+            .get("if_not_exists")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        match mgmt
+            .cas(
+                key.clone(),
+                value,
+                expected_version,
+                expected_value,
+                if_not_exists,
+            )
+            .await
+        {
+            Ok(KvResponse::Cas {
+                swapped,
+                version,
+                current_value,
+                current_version,
+            }) => Ok(HttpResponse::Ok().json(json!({
+                "key": key,
+                "swapped": swapped,
+                "version": version,
+                "current_value": current_value,
+                "current_version": current_version
+            }))),
+            Ok(other) => Ok(HttpResponse::Ok().json(other)),
+            Err(e) => Ok(HttpResponse::InternalServerError().json(json!({"error": e.to_string()}))),
+        }
+    }
+
+    pub async fn lock(
+        req: web::Json<serde_json::Value>,
+        mgmt: web::Data<ManagementApi>,
+    ) -> Result<HttpResponse> {
+        let action = req["action"].as_str().unwrap_or("status");
+        let resource = req["resource"].as_str().unwrap_or("").to_string();
+        let owner = req["owner"].as_str().unwrap_or("agent").to_string();
+        let ttl_ms = req["ttl_ms"].as_u64().unwrap_or(60_000);
+        let intent = req.get("intent").and_then(|v| v.as_str()).map(String::from);
+        let fencing_token = req.get("fencing_token").and_then(|v| v.as_u64());
+
+        let res = match action {
+            "acquire" => mgmt.acquire_lock(resource, owner, ttl_ms, intent).await,
+            "release" | "unlock" => mgmt.release_lock(resource, owner, fencing_token).await,
+            _ => mgmt.get_lock(resource).await,
+        };
+
+        match res {
+            Ok(KvResponse::Lock { acquired, lease }) => Ok(HttpResponse::Ok().json(json!({
+                "action": action,
+                "acquired": acquired,
+                "lease": lease
+            }))),
+            Ok(other) => Ok(HttpResponse::Ok().json(other)),
             Err(e) => Ok(HttpResponse::InternalServerError().json(json!({"error": e.to_string()}))),
         }
     }

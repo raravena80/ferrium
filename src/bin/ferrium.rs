@@ -100,6 +100,23 @@ pub enum Commands {
         value: Option<String>,
     },
 
+    /// Atomic Compare-And-Swap (CAS) on a key through Raft consensus
+    Cas {
+        /// Key to conditionally write
+        key: Option<String>,
+        /// New value to store if preconditions pass
+        value: Option<String>,
+        /// Expected Raft log version of the key
+        #[arg(long)]
+        expected_version: Option<u64>,
+        /// Expected current value of the key
+        #[arg(long)]
+        expected_value: Option<String>,
+        /// Only set if the key does not exist yet
+        #[arg(long)]
+        if_not_exists: bool,
+    },
+
     /// Delete a key through Raft consensus
     #[command(visible_alias = "del")]
     Delete {
@@ -116,6 +133,13 @@ pub enum Commands {
         /// Maximum number of entries to return
         #[arg(short, long)]
         limit: Option<usize>,
+    },
+
+    /// Acquire, release, or inspect distributed TTL leases with Raft fencing tokens
+    #[command(visible_alias = "lease")]
+    Lock {
+        #[command(subcommand)]
+        action: LockAction,
     },
 
     /// Output cluster nodes, Raft leader/term/commit index, and health
@@ -137,6 +161,41 @@ pub enum Commands {
 
     /// Print machine-readable JSON schema of CLI flags, input/output contracts, and MCP tools
     Schema,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum LockAction {
+    /// Acquire a distributed TTL lease on a resource
+    Acquire {
+        /// Resource identifier (e.g. group:prod-web or deploy:api)
+        resource: Option<String>,
+        /// Agent or session identifier acquiring the lock
+        #[arg(long, default_value = "ferrium-agent")]
+        owner: String,
+        /// Lease TTL in milliseconds
+        #[arg(long, default_value_t = 60_000)]
+        ttl_ms: u64,
+        /// Reason / intent for holding the lock
+        #[arg(long)]
+        intent: Option<String>,
+    },
+    /// Release a distributed TTL lease held by owner
+    #[command(visible_alias = "unlock")]
+    Release {
+        /// Resource identifier
+        resource: Option<String>,
+        /// Agent or session identifier releasing the lock
+        #[arg(long, default_value = "ferrium-agent")]
+        owner: String,
+        /// Optional fencing token to verify before release
+        #[arg(long)]
+        fencing_token: Option<u64>,
+    },
+    /// Inspect current lease holder and fencing token for a resource
+    Status {
+        /// Resource identifier
+        resource: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -275,6 +334,30 @@ async fn main() -> ExitCode {
                     }
                     "put".to_string()
                 }
+                Some(Commands::Cas {
+                    key,
+                    value,
+                    expected_version,
+                    expected_value,
+                    if_not_exists,
+                }) => {
+                    if key.is_some() {
+                        payload.key = key.clone();
+                    }
+                    if value.is_some() {
+                        payload.value = value.clone();
+                    }
+                    if expected_version.is_some() {
+                        payload.expected_version = *expected_version;
+                    }
+                    if expected_value.is_some() {
+                        payload.expected_value = expected_value.clone();
+                    }
+                    if *if_not_exists {
+                        payload.if_not_exists = Some(true);
+                    }
+                    "cas".to_string()
+                }
                 Some(Commands::Delete { key }) => {
                     if key.is_some() {
                         payload.key = key.clone();
@@ -290,6 +373,44 @@ async fn main() -> ExitCode {
                     }
                     "scan".to_string()
                 }
+                Some(Commands::Lock { action }) => match action {
+                    LockAction::Acquire {
+                        resource,
+                        owner,
+                        ttl_ms,
+                        intent,
+                    } => {
+                        if resource.is_some() {
+                            payload.resource = resource.clone();
+                        }
+                        payload.owner = Some(owner.clone());
+                        payload.ttl_ms = Some(*ttl_ms);
+                        if intent.is_some() {
+                            payload.intent = intent.clone();
+                        }
+                        "lock_acquire".to_string()
+                    }
+                    LockAction::Release {
+                        resource,
+                        owner,
+                        fencing_token,
+                    } => {
+                        if resource.is_some() {
+                            payload.resource = resource.clone();
+                        }
+                        payload.owner = Some(owner.clone());
+                        if fencing_token.is_some() {
+                            payload.fencing_token = *fencing_token;
+                        }
+                        "lock_release".to_string()
+                    }
+                    LockAction::Status { resource } => {
+                        if resource.is_some() {
+                            payload.resource = resource.clone();
+                        }
+                        "lock_status".to_string()
+                    }
+                },
                 Some(Commands::Status) => "status".to_string(),
                 Some(Commands::Cluster { action }) => match action {
                     None | Some(ClusterAction::Status) => "status".to_string(),

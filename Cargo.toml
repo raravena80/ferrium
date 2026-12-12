@@ -1,6 +1,6 @@
 [package]
 name = "ferrium"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Agent-native distributed KV storage system built with Raft consensus (openraft) and MCP server"
 license = "Apache-2.0"
